@@ -1,0 +1,10 @@
+data/
+results/
+__pycache__/
+*.pyc
+.venv/
+report/*.aux
+report/*.log
+report/*.bbl
+report/*.blg
+report/*.pdf

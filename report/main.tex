@@ -1,0 +1,67 @@
+% CMP6138 Term Project (repo: knn-search-scaling) -- IEEE conference skeleton (compile on Overleaf: IEEEtran is built in)
+\documentclass[conference]{IEEEtran}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\title{Exact vs.\ Approximate Nearest-Neighbour Search over Vision-Language Image Embeddings:\\
+A Theoretical and Empirical Scaling Analysis}
+
+\author{\IEEEauthorblockN{Ahmed Imam Shah}
+\IEEEauthorblockA{Department of Computer Engineering, Bah\c{c}e\c{s}ehir University, Istanbul, T\"urkiye}}
+
+\maketitle
+
+\begin{abstract}
+TODO (write last): retrieval over embeddings is the core primitive of multimodal
+and agentic retrieval systems. We derive the time and space complexity of exact
+search, IVF, HNSW and IVF-PQ, measure their scaling on about 400k SigLIP image
+embeddings of the ABO catalogue (image-to-image search), compare the measured exponents with the theory, and identify
+the bottleneck and break-even points. Code: \url{https://github.com/a-imamshah/knn-search-scaling}
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+TODO: PhD context (multimodal, agentic retrieval over public data); why cost
+scaling of the retrieval step matters; contributions (bullet list).
+
+\input{sec_theory}
+
+\section{Experimental Setup}
+\label{sec:setup}
+TODO: dataset (ABO, number of images, SigLIP B/16, $d=768$, held-out queries);
+hardware (CPU model, cores, L2/L3 cache, RAM); software versions (from
+\texttt{results/*\_env.json}); measurement protocol (2 warm-up runs, 7 timed
+repeats, median and IQR, \texttt{perf\_counter}, GC disabled; build repeated 3x);
+one-parameter-at-a-time sweeps and the fixed values of all other parameters;
+thread settings.
+
+\section{Results: Empirical Scaling}
+\label{sec:results}
+TODO: Figs.\ n-sweep (latency, DCs, build, memory), d, k, batch; table of
+fitted slopes with 95\% CIs next to Table~\ref{tab:predictions}.
+
+\section{Discussion: Theory vs.\ Practice}
+\label{sec:discussion}
+TODO: P1--P6 one by one; constant factors (BLAS GEMM vs.\ branchy selection),
+cache cliff, GEMV vs.\ GEMM, thread scaling, nlist clamp at small $n$,
+imbalance factor $\gamma$, crossover / break-even points.
+
+\section{Bottleneck Analysis and Improvement}
+\label{sec:bottleneck}
+TODO: profile split GEMM vs.\ top-$k$; improvement 1: introselect vs.\ sort;
+improvement 2: IVF with $L=\sqrt{pn}$ (sublinear); improvement 3: IVF-PQ (memory);
+cost--quality trade-off (recall vs.\ latency).
+
+\section{Conclusion}
+TODO: implications for the PhD (which index at which scale).
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+\end{document}

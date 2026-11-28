@@ -1,0 +1,8 @@
+numpy>=1.26
+pandas>=2.0
+matplotlib>=3.8
+scipy>=1.11
+faiss-cpu>=1.8
+psutil
+threadpoolctl
+tabulate

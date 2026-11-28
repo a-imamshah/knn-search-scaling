@@ -1,0 +1,280 @@
+% =====================================================================
+%  Sections II-III: Problem formulation, methods, complexity analysis
+%  Requires: amsmath, amssymb, algorithm, algpseudocode, booktabs
+% =====================================================================
+
+\section{Problem Formulation and Methods}
+\label{sec:problem}
+
+\subsection{k-nearest-neighbour search over embeddings}
+Let $\mathcal{X}=\{x_1,\dots,x_n\}\subset\mathbb{R}^d$ be a database of
+L2-normalised embeddings ($\|x_i\|_2=1$), in our case SigLIP~\cite{zhai2023siglip} ViT-B/16 image
+embeddings of the Amazon Berkeley Objects (ABO) catalogue~\cite{collins2022abo} ($d=768$).
+A query batch $Q=\{q_1,\dots,q_m\}\subset\mathbb{R}^d$ is given; we use
+held-out image embeddings (image-to-image search). Because SigLIP places
+text and images in one shared space, the same analysis applies unchanged to
+text-to-image queries: the cost depends only on $n$, $d$, $m$ and $k$. For each query $q$ and integer $k\le n$ the task is
+to return
+\begin{equation}
+  \mathcal{N}_k(q)=\operatorname*{arg\,top\text{-}k}_{i\in\{1..n\}}\ \langle q,x_i\rangle .
+  \label{eq:knn}
+\end{equation}
+Because all vectors have unit norm,
+$\|q-x\|_2^2=2-2\langle q,x\rangle$, so maximum inner product,
+cosine similarity and Euclidean nearest neighbours give the same ranking.
+\emph{Input:} $\mathcal{X}$ ($n\times d$), $Q$ ($m\times d$), $k$.
+\emph{Output:} an $m\times k$ matrix of indices (and scores).
+
+\paragraph*{Cost model}
+We count floating-point operations (one multiply or add $=1$~FLOP) on a
+unit-cost RAM; one \emph{distance computation} (DC) is one inner product,
+i.e.\ $2d$ FLOPs. Vectors are stored as \texttt{float32} (4~bytes per
+coordinate). Besides wall-clock time we measure the number of DCs per
+query, which is hardware-independent and can be compared with the
+derivations directly. Approximate methods are evaluated by
+recall@$k=|\hat{\mathcal{N}}_k\cap\mathcal{N}_k|/k$, used only in the
+cost--quality analysis.
+
+\subsection{Exact search (brute force)}
+\begin{algorithm}[t]
+\caption{Blocked exact $k$-NN search}\label{alg:bf}
+\begin{algorithmic}[1]
+\Require $X\in\mathbb{R}^{n\times d}$, $Q\in\mathbb{R}^{m\times d}$, $k$, block size $b$
+\For{each block $Q_B$ of $b$ consecutive queries}
+  \State $S\gets Q_B X^{\top}$ \Comment{GEMM, $b\times n$ scores}
+  \For{each row $s$ of $S$}
+    \State $P\gets$ \textsc{Select}$(s,k)$ \Comment{introselect: $k$ largest, unordered}
+    \State sort $P$ by score; output $P$
+  \EndFor
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+Algorithm~\ref{alg:bf} computes all scores with one matrix product per block
+and then selects the $k$ best per row. We compare two selection strategies:
+\textsc{Select} by introselect (\texttt{np.argpartition}) and a naive full
+sort of each row (\texttt{np.argsort}). FAISS~\cite{johnson2021faiss} \texttt{IndexFlatIP} uses the
+same GEMM followed by a size-$k$ heap.
+
+\subsection{Inverted-file index (IVF)}
+IVF~\cite{sivic2003videogoogle,jegou2011pq} partitions $\mathcal{X}$ into $L$ cells with $k$-means and, at query
+time, scans only the $p$ cells (\emph{nprobe}) whose centroids are closest
+to the query (Algorithm~\ref{alg:ivf}).
+\begin{algorithm}[t]
+\caption{IVF build and search}\label{alg:ivf}
+\begin{algorithmic}[1]
+\Statex \textbf{Build}$(X, L, T, n_t)$
+\State $C\gets$ \textsc{KMeans}(sample of $n_t$ points, $L$ centroids, $T$ iterations)
+\For{$i=1..n$} append $i$ to list $\ell(i)=\arg\max_j\langle x_i,c_j\rangle$ \EndFor
+\Statex \textbf{Search}$(q,k,p)$
+\State $s_c\gets C q$ \Comment{$L$ DCs}
+\State $J\gets$ \textsc{Select}$(s_c,p)$ \Comment{$p$ closest cells}
+\State $R\gets\bigcup_{j\in J}\text{list}_j$;\ \ $s\gets X_R\,q$ \Comment{$|R|$ DCs}
+\State \Return \textsc{Select}$(s,k)$, sorted
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Hierarchical navigable small-world graph (HNSW)}
+HNSW~\cite{malkov2020hnsw} stores a proximity graph organised in layers.
+Node $i$ is assigned a maximum layer
+$\lambda_i=\lfloor-\ln(U)\,m_L\rfloor$, $U\sim\mathcal{U}(0,1)$,
+$m_L=1/\ln M$, so $\Pr[\lambda_i\ge l]=M^{-l}$. Each node keeps at most
+$M$ neighbours per layer ($2M$ on layer~0). A query greedily descends the
+upper layers (beam width~1) and runs a best-first beam search of width
+$\mathit{ef}_s\ge k$ on layer~0. Insertion during build performs the same
+search with beam $\mathit{ef}_c$ and links the new node to $M$ selected
+neighbours.
+
+\subsection{Product quantisation (PQ)}
+PQ~\cite{jegou2011pq} splits each vector into $M_{pq}$ sub-vectors of
+dimension $d/M_{pq}$ and replaces each by the index of its nearest of
+$256$ sub-centroids (1~byte). An inner product is approximated by
+$\sum_{j=1}^{M_{pq}} \mathrm{LUT}_j[\text{code}_j]$, where the look-up
+tables $\mathrm{LUT}_j[c]=\langle q^{(j)},\mu^{(j)}_c\rangle$ are computed
+once per query. We use PQ inside IVF (IVF-PQ) as a memory-oriented
+improvement.
+
+% =====================================================================
+\section{Theoretical Complexity Analysis}
+\label{sec:theory}
+
+\subsection{Exact search}
+\paragraph*{Time}
+Line~2 of Algorithm~\ref{alg:bf} costs $2bnd$ FLOPs per block, i.e.
+$2mnd$ in total. Introselect~\cite{musser1997introsort} returns the $k$ largest of $n$ values in
+expected $\Theta(n)$ time and $O(n)$ worst case (NumPy falls back to
+median-of-medians), and sorting the $k$ winners costs $\Theta(k\log k)$. Hence
+\begin{equation}
+ T_{\text{BF}}(n,d,m,k)=\Theta\!\big(mnd + mn + mk\log k\big)=\Theta(mnd)
+ \label{eq:bf}
+\end{equation}
+for $d\ge\log k$. Replacing \textsc{Select} by a full sort gives
+$\Theta(mnd+mn\log n)$, and the heap of FAISS gives
+$\Theta(mnd+mn\log k)$. Asymptotically, sorting dominates only when
+$\log n\gtrsim d$, which never happens at $d=768$. \textbf{Prediction~P1:} by
+operation count, selection is a lower-order term, and the per-query cost
+grows linearly in both $n$ and $d$ and is (almost) independent of $k$.
+
+\paragraph*{Space}
+The database needs $4nd$ bytes, the score buffer $4bn$ bytes and the
+output $\Theta(mk)$, so $S_{\text{BF}}=\Theta(nd+bn+mk)$. Blocking bounds the
+working memory independently of $m$.
+
+\paragraph*{Memory traffic}
+The FLOP count hides a second resource. For a single query ($b=1$, a GEMV)
+the algorithm reads $4nd$ bytes to perform $2nd$ FLOPs, which is an arithmetic
+intensity of $I=0.5$ FLOP/byte. With a block of $b$ queries every database
+vector loaded from memory is reused $b$ times, so $I\approx b/2$. In a
+roofline model~\cite{williams2009roofline} with peak compute $\pi$ (FLOP/s) and memory bandwidth $\beta$
+(byte/s), the per-query time is
+\begin{equation}
+  t_q(b)\approx\max\!\Big(\frac{4nd}{b\,\beta},\ \frac{2nd}{\pi}\Big),
+  \qquad b^{\star}\approx\frac{2\pi}{\beta}.
+  \label{eq:roofline}
+\end{equation}
+\textbf{Prediction~P2:} the per-query latency falls as $1/b$ until
+$b\approx b^\star$ and is flat afterwards. When $4nd$ fits in the last-level
+cache, $\beta$ is the (much higher) cache bandwidth, so $t_q$ also shows a
+change of slope in $n$ at $n_{\text{LLC}}\approx\text{LLC}/(4d)$.
+
+\subsection{IVF}
+\paragraph*{Build}
+One Lloyd iteration on $n_t$ training points costs $\Theta(n_tLd)$ for the
+assignment step and $\Theta(n_td+Ld)$ for the update, so training costs
+$\Theta(Tn_tLd)$. Assigning all $n$ points costs $\Theta(nLd)$, and bucketing
+costs $\Theta(n+L)$. Hence
+$B_{\text{IVF}}=\Theta(Tn_tLd+nLd)$. The space is
+$\Theta(nd+Ld+n)$ (vectors, centroids, ids).
+
+\paragraph*{Query}
+Lines~1--2 cost $\Theta(Ld+L)$. Let $C(q)=|R|$ be the number of
+candidates. Lines~3--4 cost $\Theta(C(q)\,d)$.
+Under assumption \textbf{A1} (balanced cells, $|{\rm list}_j|=n/L$) we get
+$C=pn/L$ and
+\begin{equation}
+  T_{\text{IVF}}(q)=\Theta\!\Big(Ld+\frac{p\,n\,d}{L}\Big).
+  \label{eq:ivf}
+\end{equation}
+Without A1, assume that queries follow the data distribution, so that a query
+falls into cell $j$ with probability $|{\rm list}_j|/n$. For $p=1$,
+\begin{equation}
+ \mathbb{E}[C]=\sum_j\frac{|{\rm list}_j|}{n}|{\rm list}_j|=\gamma\frac{n}{L},\quad
+ \gamma=\frac{L\sum_j|{\rm list}_j|^2}{n^2}\ \ge 1,
+\end{equation}
+where $\gamma\ge1$ follows from Cauchy--Schwarz, with equality iff the cells
+are balanced. The imbalance factor $\gamma$ therefore multiplies the scan
+cost, and we measure it. In the worst case all points fall into the probed
+cells, $C=n$, and IVF degenerates to $\Theta(nd)$ plus overhead.
+
+\paragraph*{Optimal number of cells}
+Minimising $f(L)=Ld+pnd/L$ over $L$ gives $f'(L)=d-pnd/L^2=0$, i.e.
+\begin{equation}
+  L^\star=\sqrt{p\,n},\qquad T_{\text{IVF}}^\star=2d\sqrt{p\,n}=\Theta\big(d\sqrt{pn}\big),
+  \label{eq:ivfopt}
+\end{equation}
+with $2\sqrt{pn}$ DCs per query.
+\textbf{Prediction~P3:} with $L=\sqrt{pn}$, the DCs per query grow as
+$n^{0.5}$. With $L$ fixed they grow as $n^{1}$ once $pn/L\gg L$. For fixed $n$
+and $L$ the cost is affine in $p$.
+Recall is not guaranteed: $p$ trades accuracy for time.
+
+\paragraph*{Build cost under the $\sqrt{n}$ policy}
+With $L=\sqrt{pn}$ and $n_t=cL$ ($c=64$ in our setup),
+\begin{equation}
+  B_{\text{IVF}}=\Theta\big(Tc\,L^2d+nLd\big)
+   =\Theta\big(Tcp\,nd+p^{1/2}n^{3/2}d\big).
+\end{equation}
+The asymptotically dominant term is the $n^{3/2}$ assignment. The training
+term is larger, however, as long as $Tcp>\sqrt{pn}$, i.e.
+$n<T^2c^2p\approx1.3\times10^{7}$ for $T=20,c=64,p=8$.
+\textbf{Prediction~P4:} in our range ($n\le 4\times10^5$) the measured build
+exponent is close to~1, although the asymptotic exponent is $1.5$. This is a
+regime in which a lower-order term dominates.
+
+\paragraph*{Amortised break-even}
+Building an index pays off only after enough queries. Equating the
+total cost of $m$ exact queries with the build cost plus $m$ IVF queries,
+\begin{equation}
+  m^{\star}=\frac{B_{\text{IVF}}}{t_{\text{BF}}-t_{\text{IVF}}}
+  \approx\frac{Tcp\,nd+nLd}{nd-2d\sqrt{pn}}
+  \;\xrightarrow{n\to\infty}\; Tcp+\sqrt{pn}.
+  \label{eq:breakeven}
+\end{equation}
+The amortised build cost per query is therefore $\Theta(1)$ exact-query
+equivalents once $m=\Omega(Tcp+\sqrt{pn})$.
+\textbf{Prediction~P5:} by operation count, the break-even point is on the
+order of $10^4$ queries and grows only as $\sqrt{n}$.
+
+\subsection{HNSW}
+HNSW has no worst-case guarantee better than $\Theta(nd)$ per query: a
+pathological graph can force a full traversal. Under the assumptions
+of~\cite{malkov2020hnsw} (a bounded expected number of greedy hops per layer
+and data of low intrinsic dimension), the number of layers is
+$O(\log_M n)$ and the expected search cost is
+\begin{equation}
+  T_{\text{HNSW}}=O\!\big(d\,M\,(\log n+\mathit{ef}_s)\big),
+\end{equation}
+where each expanded node triggers up to $M$ ($2M$ on layer~0) DCs.
+Insertion runs the same search with $\mathit{ef}_c$, so
+$B_{\text{HNSW}}=O(n\,d\,M\,(\log n+\mathit{ef}_c))$.
+\emph{Space.} The expected number of links per node is
+$2M+\sum_{l\ge1}M\cdot M^{-l}=2M+\tfrac{M}{M-1}$, so the index needs
+$4nd+4n(2M+\tfrac{M}{M-1})$ bytes. For $d=768$ and $M=32$, the graph adds
+$\approx 8.5\%$ on top of the raw vectors.
+\textbf{Prediction~P6:} on a log--log plot a $\log n$ curve has local slope
+$1/\ln n\approx0.1$, so the query latency should look nearly flat in $n$,
+while the build should grow with slope $\approx1+1/\ln n$.
+
+\subsection{IVF-PQ}
+Per query, PQ adds the look-up table cost $\Theta(256\,d)$ (independent of
+$n$) and reduces the per-candidate cost from $\Theta(d)$ to $\Theta(M_{pq})$.
+The storage per vector drops from $4d$ to $M_{pq}$ bytes, a factor
+$4d/M_{pq}=48$ for $d=768$ and $M_{pq}=64$. Distances become approximate, so
+recall is bounded by quantisation error as well as by $p$.
+
+\begin{table}[t]
+\centering
+\caption{Complexity summary (per query unless stated; $L$ cells, $p$ probes).}
+\label{tab:complexity}
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Method & Build & Query & Space \\
+\midrule
+Brute force & $\Theta(1)$ & $\Theta(nd)$ & $\Theta(nd)$ \\
+IVF ($L$ fixed) & $\Theta(Tn_tLd{+}nLd)$ & $\Theta(Ld{+}\gamma pnd/L)$ & $\Theta(nd{+}Ld)$ \\
+IVF ($L{=}\sqrt{pn}$) & $\Theta(Tcpnd{+}\sqrt{p}\,n^{3/2}d)$ & $\Theta(d\sqrt{pn})$ & $\Theta(nd)$ \\
+HNSW$^\dagger$ & $O(ndM(\log n{+}\mathit{ef}_c))$ & $O(dM(\log n{+}\mathit{ef}_s))$ & $\Theta(n(d{+}M))$ \\
+IVF-PQ & as IVF & $\Theta(256d{+}Ld{+}\tfrac{pn}{L}M_{pq})$ & $\Theta(nM_{pq})$ \\
+\bottomrule
+\multicolumn{4}{@{}l}{\footnotesize $^\dagger$expected, under the assumptions of~\cite{malkov2020hnsw}; worst case $\Theta(nd)$ per query.}
+\end{tabular}}
+\end{table}
+
+\subsection{Testable predictions}
+Table~\ref{tab:predictions} lists the growth exponents that the experiments
+in Section~\ref{sec:results} test. Each exponent is the slope of the
+corresponding log--log plot, with one parameter varied and all others fixed.
+\begin{table}[t]
+\centering
+\caption{Predicted empirical exponents (slope on log--log axes).}
+\label{tab:predictions}
+\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llc@{}}
+\toprule
+Quantity & varied & predicted slope \\
+\midrule
+BF time / query & $n$ & 1 \\
+BF time / query & $d$ & 1 \\
+BF time / query & $k$ & $\approx0$ \\
+BF time / query & batch $b$ & $-1$ for $b<b^\star$, then 0 \\
+IVF DCs / query, $L{=}\sqrt{pn}$ & $n$ & 0.5 \\
+IVF DCs / query, $L$ fixed & $n$ & $\to1$ \\
+IVF DCs / query & $p$ & $\to1$ (affine) \\
+IVF build, $L{=}\sqrt{pn}$ & $n$ & $\approx1$ (asympt.\ 1.5) \\
+HNSW time / query & $n$ & $\approx0.1$ ($\log n$) \\
+HNSW build & $n$ & $\approx1.1$ \\
+Index size (all) & $n$ & 1 \\
+\bottomrule
+\end{tabular}
+\end{table}
