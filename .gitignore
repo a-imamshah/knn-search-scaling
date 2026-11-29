@@ -1,10 +1,21 @@
+# embeddings (612 MB, float16) are produced by https://github.com/a-imamshah/abo-image-retrieval
 data/
-results/
+
+# environments / caches
+.venv/
 __pycache__/
 *.pyc
-.venv/
+.DS_Store
+
+# LaTeX build files
 report/*.aux
 report/*.log
 report/*.bbl
 report/*.blg
+report/*.out
+report/*.synctex.gz
 report/*.pdf
+
+# scratch runs
+results/test*.csv
+results/test*_env.json

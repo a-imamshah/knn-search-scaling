@@ -1,0 +1,54 @@
+{
+  "args": {
+    "emb": "data/abo_siglip_b16.npy",
+    "query_emb": null,
+    "synthetic_n": 60000,
+    "synthetic_d": 768,
+    "sweeps": [
+      "profile",
+      "block",
+      "nprobe",
+      "batch",
+      "efsearch",
+      "k"
+    ],
+    "methods": null,
+    "threads": null,
+    "out": "results/mt2.csv",
+    "m": 1000,
+    "k": 10,
+    "n_fixed": null,
+    "n_min": 1024,
+    "n_step": 2.0,
+    "warmup": 2,
+    "repeats": 7,
+    "build_repeats": 3,
+    "nprobe": 8,
+    "ivf_policy": "both",
+    "nlist_fixed": 1024,
+    "niter": 20,
+    "train_mult": 64,
+    "hnsw_M": 32,
+    "hnsw_efc": 200,
+    "hnsw_efs": 64,
+    "pq_m": 64,
+    "seed": 0
+  },
+  "env": {
+    "python": "3.14.4",
+    "numpy": "2.5.5",
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "processor": "arm",
+    "cpu_count": 10,
+    "threads": 10,
+    "faiss": "1.16.0",
+    "blas": [
+      {
+        "internal_api": "openmp",
+        "version": null,
+        "num_threads": 10,
+        "architecture": null
+      }
+    ]
+  }
+}

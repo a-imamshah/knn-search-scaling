@@ -28,8 +28,11 @@ p.add_argument("--fit-min-n", type=int, default=16384,
 args = p.parse_args()
 os.makedirs(args.outdir, exist_ok=True)
 
-df = pd.concat([pd.read_csv(f) for f in args.csv], ignore_index=True)
+df = pd.concat([pd.read_csv(f).assign(_src=i) for i, f in enumerate(args.csv)], ignore_index=True)
 df["variant"] = df["variant"].fillna("").astype(str)
+# if the same configuration was measured in several runs, keep the most recent file's row
+_KEY = ["sweep", "method", "variant", "threads", "n", "d", "k", "m", "value"]
+df = df.sort_values("_src").drop_duplicates(_KEY, keep="last").drop(columns="_src")
 multi_threads = df["threads"].nunique() > 1
 
 plt.rcParams.update({"figure.figsize": (3.5, 2.6), "font.size": 8, "axes.grid": True,
@@ -47,6 +50,21 @@ def label(r):
 
 
 df["label"] = df.apply(label, axis=1)
+
+# one fixed colour per method family across every figure
+_FAMILY = ["brute_numpy", "faiss_flat", "ivf_numpy", "faiss_ivf", "faiss_ivfpq", "faiss_hnsw",
+           "brute_numpy_sort", "brute_numpy_partition", "brute_numpy_parallel"]
+_CMAP = plt.get_cmap("tab10").colors
+
+
+def color_for(lab):
+    base = lab.split(" ")[0].split(":")[0]
+    i = _FAMILY.index(base) if base in _FAMILY else len(_FAMILY)
+    return _CMAP[i % 10]
+
+
+def style_for(lab):
+    return "--" if "[fixed" in lab or ":topk" in lab else "-"
 
 
 def save(fig, name):
@@ -102,9 +120,9 @@ def loglog_plot(sub, xcol, ycol, name, xlabel, ylabel, sweep, err=True, scale_y=
             lo = y - g["t_q25"] / div * scale_y
             hi = g["t_q75"] / div * scale_y - y
             ax.errorbar(g[xcol], y, yerr=[lo.clip(lower=0), hi.clip(lower=0)], marker="o",
-                        capsize=1.5, label=lab)
+                        capsize=1.5, label=lab, color=color_for(lab), ls=style_for(lab))
         else:
-            ax.plot(g[xcol], y, marker="o", label=lab)
+            ax.plot(g[xcol], y, marker="o", label=lab, color=color_for(lab), ls=style_for(lab))
         if fit:
             add_slope(sweep, lab, xcol, ycol, g[xcol], y, "all")
             if sweep == "n":
@@ -166,7 +184,8 @@ if not tr.empty:
     fig, ax = plt.subplots()
     for lab, g in tr.groupby("label"):
         g = g.sort_values("value", key=lambda s: s.astype(float))
-        ax.plot(g["per_query_median"] * 1e3, g["recall"], marker="o", label=lab)
+        ax.plot(g["per_query_median"] * 1e3, g["recall"], marker="o", label=lab,
+                color=color_for(lab))
         for _, r in g.iterrows():
             ax.annotate(str(int(float(r["value"]))), (r["per_query_median"] * 1e3, r["recall"]),
                         fontsize=5, xytext=(2, -5), textcoords="offset points")
@@ -193,8 +212,10 @@ if not tr.empty:
 # ------------------------------------------------------------- profile / bottleneck
 pr = df[df.sweep == "profile"]
 if not pr.empty:
-    fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.6), sharey=False)
-    for ax, (meth, g) in zip(axes, pr.groupby("method")):
+    meths = list(pr.groupby("method"))
+    fig, axes = plt.subplots(1, len(meths), figsize=(3.5 * len(meths), 2.6), sharey=False)
+    axes = np.atleast_1d(axes)
+    for ax, (meth, g) in zip(axes, meths):
         g = g.groupby("n")[["t_matmul", "t_topk"]].median().reset_index()
         tot = g.t_matmul + g.t_topk
         ax.stackplot(g.n, g.t_matmul / tot, g.t_topk / tot, labels=["GEMM  $QX^T$", "top-$k$"],
@@ -270,6 +291,28 @@ if rows:
     ax.set_title(f"n = {int(r0.n)}", fontsize=8)
     ax.legend()
     save(fig, "fig_breakeven")
+
+# ------------------------------------------------------- block size (improvement)
+bk = df[df.sweep == "block"].copy()
+if not bk.empty:
+    bk["b"] = bk["value"].astype(float)
+    bk = bk.sort_values("b")
+    fig, ax = plt.subplots()
+    ax.plot(bk.b, bk.per_query_median * 1e3, "o-", color="k", label="total")
+    ax.plot(bk.b, bk.t_matmul / bk.m * 1e3, "s-", color=_CMAP[0], label="GEMM")
+    ax.plot(bk.b, bk.t_topk / bk.m * 1e3, "^--", color=_CMAP[1], label="top-$k$")
+    ax2 = ax.twinx()
+    ax2.plot(bk.b, bk.b * bk.n * 4 / 2**20, ":", color="gray")
+    ax2.set_ylabel("score buffer $4bn$ [MiB]", color="gray")
+    ax2.set_yscale("log")
+    ax.set_xscale("log", base=2)
+    ax.set_yscale("log")
+    ax.set_xlabel("query block size $b$")
+    ax.set_ylabel("time per query [ms]")
+    ax.legend(loc="upper center")
+    save(fig, "fig_block")
+    bk[["b", "per_query_median", "t_matmul", "t_topk", "m", "peak_alloc_bytes"]].to_csv(
+        os.path.join(args.outdir, "block.csv"), index=False)
 
 sl = pd.DataFrame(slopes)
 sl.to_csv(os.path.join(args.outdir, "slopes.csv"), index=False)

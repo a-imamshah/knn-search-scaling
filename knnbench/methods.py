@@ -27,6 +27,41 @@ def topk_partition(s: np.ndarray, k: int):
     return np.take_along_axis(vals, order, 1), np.take_along_axis(part, order, 1)
 
 
+_POOL = None
+
+
+def topk_parallel(s: np.ndarray, k: int, threads: int | None = None):
+    """Improved top-k: (i) no negated copy of S (select the k largest directly with
+    kth = n-k), (ii) rows split over P threads. NumPy releases the GIL inside
+    argpartition, so the Theta(m n) selection work is spread over P cores:
+    span Theta(m n / P) instead of Theta(m n)."""
+    global _POOL
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    m, n = s.shape
+    k = min(k, n)
+    P = threads or int(os.environ.get("OMP_NUM_THREADS", 0)) or os.cpu_count() or 1
+    if _POOL is None or _POOL._max_workers != P:
+        _POOL = ThreadPoolExecutor(P)
+    I = np.empty((m, k), np.int64)
+    D = np.empty((m, k), s.dtype)
+
+    def work(rows):
+        a, b = rows
+        blk = s[a:b]
+        part = np.argpartition(blk, n - k, axis=1)[:, n - k:] if k < n else \
+            np.broadcast_to(np.arange(n), (b - a, n)).copy()
+        vals = np.take_along_axis(blk, part, 1)
+        order = np.argsort(-vals, axis=1)
+        I[a:b] = np.take_along_axis(part, order, 1)
+        D[a:b] = np.take_along_axis(vals, order, 1)
+
+    edges = np.linspace(0, m, min(P, m) + 1).astype(int)
+    list(_POOL.map(work, zip(edges[:-1], edges[1:])))
+    return D, I
+
+
 def topk_fullsort(s: np.ndarray, k: int):
     """Row-wise top-k via full sort: Theta(n log n) per row (baseline for the k-sweep)."""
     idx = np.argsort(-s, axis=1)[:, :k]
@@ -40,7 +75,8 @@ class BruteNumpy:
     O(block * n) instead of O(m * n)."""
 
     def __init__(self, topk: str = "partition", block: int = 1024):
-        self.topk = topk_partition if topk == "partition" else topk_fullsort
+        self.topk = {"partition": topk_partition, "sort": topk_fullsort,
+                     "parallel": topk_parallel}[topk]
         self.block = block
         self.name = f"brute_numpy_{topk}"
         self.last_ndis = None
@@ -241,6 +277,8 @@ class FaissHNSW(FaissBase):
 def make_method(name: str, **kw):
     if name == "brute_numpy":
         return BruteNumpy(topk="partition", **{k: v for k, v in kw.items() if k == "block"})
+    if name == "brute_numpy_parallel":
+        return BruteNumpy(topk="parallel", **{k: v for k, v in kw.items() if k == "block"})
     if name == "brute_numpy_sort":
         return BruteNumpy(topk="sort", **{k: v for k, v in kw.items() if k == "block"})
     if name == "ivf_numpy":
