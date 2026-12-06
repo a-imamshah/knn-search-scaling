@@ -1,67 +1,394 @@
-% CMP6138 Term Project (repo: knn-search-scaling) -- IEEE conference skeleton (compile on Overleaf: IEEEtran is built in)
+% CMP6138 Analysis of Algorithms -- Term Project Report
+% IEEE conference format (IEEEtran). Compile on Overleaf (IEEEtran is built in):
+% upload main.tex, sec_theory.tex, refs.bib and the figs/ folder.
 \documentclass[conference]{IEEEtran}
+\usepackage{cite}
 \usepackage{amsmath,amssymb}
 \usepackage{graphicx}
 \usepackage{booktabs}
 \usepackage{algorithm}
 \usepackage{algpseudocode}
 \usepackage{url}
+\usepackage{placeins}
 \usepackage[hidelinks]{hyperref}
+\graphicspath{{figs/}}
+\setlength{\emergencystretch}{1.5em}
 
 \begin{document}
 
-\title{Exact vs.\ Approximate Nearest-Neighbour Search over Vision-Language Image Embeddings:\\
+\title{Exact vs.\ Approximate Nearest-Neighbour Search over Image Embeddings:
 A Theoretical and Empirical Scaling Analysis}
 
 \author{\IEEEauthorblockN{Ahmed Imam Shah}
-\IEEEauthorblockA{Department of Computer Engineering, Bah\c{c}e\c{s}ehir University, Istanbul, T\"urkiye}}
+\IEEEauthorblockA{\textit{Department of Computer Engineering} \\
+\textit{Bah\c{c}e\c{s}ehir University}\\
+Istanbul, T\"urkiye}}
 
 \maketitle
 
 \begin{abstract}
-TODO (write last): retrieval over embeddings is the core primitive of multimodal
-and agentic retrieval systems. We derive the time and space complexity of exact
-search, IVF, HNSW and IVF-PQ, measure their scaling on about 400k SigLIP image
-embeddings of the ABO catalogue (image-to-image search), compare the measured exponents with the theory, and identify
-the bottleneck and break-even points. Code: \url{https://github.com/a-imamshah/knn-search-scaling}
+Nearest-neighbour search over embedding vectors is a core operation of
+retrieval-based AI systems. We derive the time and space complexity of exact search, an
+inverted-file index (IVF), a hierarchical navigable small-world graph (HNSW) and
+IVF with product quantization (IVF-PQ), and test the predictions on 394{,}116 SigLIP
+image embeddings of the Amazon Berkeley Objects catalogue. The measured growth rates
+follow the theory closely: exact search grows linearly in the database size $n$, and the number of
+distance computations of IVF grows as $n^{0.504\pm0.008}$ against a derived $n^{0.5}$.
+The cost per operation, however, does not follow the operation count: IVF performs
+100$\times$ fewer distance computations than exact search but is only 5.1$\times$
+faster, and top-$k$ selection, a lower-order term in theory, takes 85\% of the time of
+exact search. A copy-free, multi-threaded selection step makes exact search
+4.0$\times$ faster, in line with Amdahl's law.
 \end{abstract}
 
+\begin{IEEEkeywords}
+nearest-neighbour search, complexity analysis, IVF, HNSW, product quantization, scaling
+\end{IEEEkeywords}
+
+% =====================================================================
 \section{Introduction}
 \label{sec:intro}
-TODO: PhD context (multimodal, agentic retrieval over public data); why cost
-scaling of the retrieval step matters; contributions (bullet list).
+Retrieval-based AI systems, such as image search engines and
+retrieval-augmented generation, find related items by comparing embedding vectors. This lookup,
+$k$-nearest-neighbour ($k$-NN) search, is executed for every request, so its
+cost determines whether such systems remain responsive as the collection grows.
+This analysis is part of the author's doctoral research, in which
+embedding-based retrieval is a core component.
+
+Exact search compares a query with every stored vector, so its cost grows
+linearly with the collection size. Approximate methods such as
+IVF~\cite{sivic2003videogoogle,jegou2011pq} and HNSW~\cite{malkov2020hnsw} avoid
+most of these comparisons at the price of some accuracy. Which method is
+preferable, and from which collection size on, depends on how the cost grows
+with the problem size, which is the question studied here.
+
+The contributions of this work are:
+\begin{itemize}
+\item derivations of the time and space complexity of exact search, IVF, HNSW and
+IVF-PQ for the setting considered, including the optimal number of IVF cells
+$L^\star=\sqrt{pn}$, an imbalance correction~$\gamma$ and the number of queries
+after which an index pays off;
+\item a benchmark on 394{,}116 real image embeddings that varies one parameter at a
+time, with warm-up and repeated runs, and fits growth exponents with confidence intervals;
+\item a comparison of theory and practice, including crossover points between
+methods and an explanation of where the operation count fails to predict time;
+\item a profiling-based improvement of exact search (parallel, copy-free top-$k$
+selection) with a work/span analysis and a measured 4.0$\times$ speed-up.
+\end{itemize}
+The code, raw measurements and figures are publicly available at
+\url{https://github.com/a-imamshah/knn-search-scaling}.\nocite{shah2026knnrepo}
 
 \input{sec_theory}
 
+% =====================================================================
 \section{Experimental Setup}
 \label{sec:setup}
-TODO: dataset (ABO, number of images, SigLIP B/16, $d=768$, held-out queries);
-hardware (CPU model, cores, L2/L3 cache, RAM); software versions (from
-\texttt{results/*\_env.json}); measurement protocol (2 warm-up runs, 7 timed
-repeats, median and IQR, \texttt{perf\_counter}, GC disabled; build repeated 3x);
-one-parameter-at-a-time sweeps and the fixed values of all other parameters;
-thread settings.
+\paragraph*{Data} We use 398{,}212 SigLIP ViT-B/16~\cite{zhai2023siglip} image
+embeddings ($d=768$) of the ABO catalogue~\cite{collins2022abo}, produced with our
+earlier pipeline~\cite{shah2026aborepo} and stored as \texttt{float16} (612~MB). They
+are converted to \texttt{float32} and L2-normalised; 4{,}096 random vectors are held
+out as queries (image-to-image search), leaving a database of $n=394{,}116$ vectors
+(1.21~GB). The database is shuffled once, so every prefix is a random subsample.
 
+\paragraph*{Hardware and software} Apple MacBook Air with an M4 chip (10-core CPU,
+16~GB unified memory, no fan), macOS; Python 3.14.4, NumPy 2.5.5~\cite{harris2020numpy},
+FAISS 1.16.0 (\texttt{faiss-cpu})~\cite{johnson2021faiss}, Matplotlib~\cite{hunter2007matplotlib}.
+All 10 threads are used unless stated.
+
+\paragraph*{Methods} \texttt{brute\_numpy}: our exact search (BLAS GEMM + \texttt{argpartition});
+\texttt{faiss\_flat}: FAISS exact search; \texttt{ivf\_numpy}: our reference IVF;
+\texttt{faiss\_ivf}, \texttt{faiss\_ivfpq} ($M_{pq}=64$ bytes) and \texttt{faiss\_hnsw}
+($M=32$, $\mathit{ef}_c=200$, $\mathit{ef}_s=64$). IVF uses $p=8$ probes, $T=20$ $k$-means
+iterations, $n_t=64L$ training points, and either $L=\sqrt{8n}$ (``sqrt'') or $L=1024$ (``fixed'').
+These names are used in the figure legends.
+
+\paragraph*{Protocol} Eight sweeps each vary exactly one parameter: database size $n$
+(1{,}024 to 394{,}116, doubling), the brute-force time split (profile), query block size
+$b$, query batch size $m$, number of neighbours $k$, IVF $p$, HNSW $\mathit{ef}_s$, and the
+improved selection. Unless varied, $k=10$, $m=1000$ queries, and $n=100{,}000$ for the
+non-$n$ sweeps. Each setting runs 2 untimed warm-up searches and 7 timed searches
+(\texttt{time.perf\_counter}, garbage collection off); we report the median and the
+interquartile range (IQR), which was typically 2--3\% of the median. Index builds
+are repeated 3 times. Besides time we record the number of distance computations
+per query (FAISS statistics counters), index size, peak memory and recall@10.
+Slopes are fitted by
+least squares on log--log axes for $n\ge32{,}768$, with 95\% confidence intervals.
+
+% =====================================================================
 \section{Results: Empirical Scaling}
 \label{sec:results}
-TODO: Figs.\ n-sweep (latency, DCs, build, memory), d, k, batch; table of
-fitted slopes with 95\% CIs next to Table~\ref{tab:predictions}.
 
+\subsection{Scaling with database size}
+Table~\ref{tab:fulln} lists the results at full size, Fig.~\ref{fig:nquery} the time
+per query and Fig.~\ref{fig:ndis} the distance computations per query.
+Table~\ref{tab:slopes} compares the fitted slopes with the predictions of
+Section~\ref{sec:theory}.
+
+\begin{table}[t]
+\centering
+\caption{Results at $n=394{,}116$ (per query, median of 7 runs).}
+\label{tab:fulln}
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Method & Time (ms) & Dist.\ comp. & Recall@10 & Build (s) & Size (MB) \\
+\midrule
+\texttt{brute\_numpy} & 2.84 & 394{,}116 & 1.000 & 0 & 1{,}211 \\
+\texttt{faiss\_flat} & 0.41 & 394{,}116 & 1.000 & 0.04 & 1{,}211 \\
+\texttt{ivf\_numpy}, $L=1{,}776$ & 0.24 & 3{,}954 & 0.976 & 14.7 & 1{,}219 \\
+\texttt{faiss\_ivf}, $L=1{,}776$ & 0.081 & 3{,}953 & 0.976 & 7.6 & 1{,}219 \\
+\texttt{faiss\_ivf}, $L=1{,}024$ & 0.129 & 4{,}814 & 0.978 & 3.4 & 1{,}217 \\
+\texttt{faiss\_ivfpq}, $L=1{,}776$ & 0.058 & 3{,}953 & 0.677 & 22.3 & 35 \\
+\texttt{faiss\_hnsw} & 0.064 & 870 & 0.999 & 73.0 & 1{,}318 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Predicted vs.\ measured growth with $n$ (log--log slope, $n\ge32{,}768$, 95\% CI).}
+\label{tab:slopes}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Quantity & & Predicted & Measured \\
+\midrule
+Exact search time (\texttt{faiss\_flat}) & P1 & 1 & $1.007\pm0.031$ \\
+IVF dist.\ comp., $L=\sqrt{8n}$ & P3 & 0.5 & $\mathbf{0.504\pm0.008}$ \\
+IVF time, $L=\sqrt{8n}$ & P3 & 0.5 & $0.58\pm0.03$ \\
+IVF dist.\ comp., $L=1024$ & P3 & $\to1$ & $0.55$ \\
+IVF build, $L=\sqrt{8n}$ & P4 & $\approx1$ & 1.07 \\
+HNSW dist.\ comp. & P6 & $\approx0$ & $-0.04\pm0.01$ \\
+HNSW time & P6 & $\approx0.08$ & $0.15\pm0.06$ \\
+HNSW build & P6 & $\approx1.08$ & 1.27 \\
+Index size (all methods) & -- & 1 & 1.00 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_n_query}
+\caption{Time per query vs.\ database size $n$ (log--log; error bars: IQR). Exact
+search grows linearly, IVF roughly as $\sqrt{n}$, HNSW is almost flat.}
+\label{fig:nquery}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_n_ndis}
+\caption{Distance computations per query vs.\ $n$. Dashed: theory, $n$ for exact
+search and $2\sqrt{p\,n}$ for IVF.}
+\label{fig:ndis}
+\end{figure}
+
+At full size, IVF with $L=\sqrt{8n}$ performs 100$\times$ fewer distance
+computations than exact search, and HNSW performs 870--950 per query for every
+$n\ge32$k. Index sizes grow linearly with $n$; the HNSW graph adds 8.9\% to the raw
+vectors (predicted 8.5\%), whereas IVF-PQ reduces the index from 1{,}211~MB to
+35~MB at a recall of 0.68.
+
+\subsection{Query batch size}
+At $n=100$k, sending $m$ queries together (Fig.~\ref{fig:batch}) makes
+\texttt{brute\_numpy} 7.5$\times$ faster per query (4.62~ms at $m=1$, 0.62~ms for
+$m\ge256$) and \texttt{faiss\_flat} 31$\times$ faster (2.92 to 0.093~ms). IVF and
+HNSW, which read little data per query, change by less than 3$\times$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_batch_query}
+\caption{Time per query vs.\ query batch size $m$ ($n=100$k).}
+\label{fig:batch}
+\end{figure}
+
+\subsection{Number of neighbours}
+At $n=100$k, a full sort costs 5.7~ms per query for every $k$; \texttt{argpartition}
+stays at 0.62--0.67~ms for $k=10$ to 1{,}000 and reaches 1.17~ms at $k=10{,}000$. The
+FAISS heap grows from 0.09 to 0.33~ms between $k=10$ and $10{,}000$ (3.5$\times$), close to
+the $\log 10^4/\log 10=4\times$ predicted by its $\Theta(n\log k)$ cost.
+
+% =====================================================================
 \section{Discussion: Theory vs.\ Practice}
 \label{sec:discussion}
-TODO: P1--P6 one by one; constant factors (BLAS GEMM vs.\ branchy selection),
-cache cliff, GEMV vs.\ GEMM, thread scaling, nlist clamp at small $n$,
-imbalance factor $\gamma$, crossover / break-even points.
+The theory predicts \emph{how fast} each cost grows, and the measured growth rates mostly
+agree, with a few small gaps. It does not predict \emph{how much an operation costs} on real hardware,
+and that is where the gaps appear.
 
+\paragraph*{P1 (exact search)} The slope is $1.007\pm0.031$, as predicted. The
+prediction that selection is a lower-order term failed: it took 85\% of the time
+(Section~\ref{sec:bottleneck}).
+
+\paragraph*{P2 (batching)} With one query, NumPy read the 307~MB database in
+4.6~ms, about 67~GB/s, a large share of the memory bandwidth of the machine: the search is
+memory-bound, as the roofline model~\cite{williams2009roofline} predicts. Batching
+reuses each loaded vector and the time per query falls until it flattens. For NumPy
+the plateau is set by the selection step rather than by arithmetic throughput.
+
+\paragraph*{P3 (IVF)} The distance-computation slope is $0.504\pm0.008$. The counts
+lie about 11\% above the balanced formula $L+pn/L$, because queries tend to land in
+the larger cells. The measured imbalance factor is $\gamma=1.30$, and with it the
+prediction $L+\gamma pn/L$ is within 2--5\% at every $n\ge32$k. Time grows somewhat
+faster than the count (slope 0.58), as the probed cells are scattered over more memory
+and miss the cache more often. With fixed $L=1024$ the slope is only 0.55, not 1:
+the scan term $pn/L=3{,}079$ is not yet much larger than $L$ at full size.
+
+\paragraph*{P4 (IVF build)} The measured build slope of FAISS IVF is 1.07 for $n\ge32$k.
+The asymptotically dominant $n^{1.5}$ assignment term only overtakes the linear
+training term above $n\approx1.3\times10^7$, so a lower-order term dominates our
+whole range. Below 32k the build is steeper (slope up to 1.3), because the rule of at
+least 39 training points per cell reduces $L$ and makes the training set the whole database.
+
+\paragraph*{P5 (break-even)} By operation count IVF should pay off after about
+12{,}000 queries; in wall-clock time it pays off after 22{,}600, and HNSW after 208{,}000
+(Fig.~\ref{fig:breakeven}). The difference is explained by the cost per operation: IVF performs 100$\times$
+fewer distance computations than exact search but is only 5.1$\times$ faster. Exact
+search is one dense GEMM that the hardware executes very efficiently, while IVF works
+on many small, scattered pieces of memory with per-query overhead, so one IVF distance
+computation costs about 20$\times$ more time. For the same reason IVF with $p\ge24$ is
+slower than exact search although it reads only about 5\% of the data.
+
+\paragraph*{P6 (HNSW)} The distance computations are flat (slope $-0.04$) and the
+time slope is 0.15, close to the 0.08 of $\log n$. Since $\log n$ grows slower than
+$\sqrt{n}$, HNSW overtakes IVF at large $n$. The build grew faster than predicted
+(1.27 vs.\ 1.08): once the graph exceeds the cache, every followed link is a slow memory
+access; thermal throttling of the fanless machine during the 73-s builds may also contribute.
+
+\paragraph*{Crossover points} IVF becomes faster than exact search at
+$n\approx6{,}700$, HNSW at $n\approx45{,}000$, and HNSW becomes faster than IVF at
+$n\approx230{,}000$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_breakeven}
+\caption{Cumulative time including index build vs.\ number of queries served
+($n=394{,}116$); $m^\star$ is the break-even number of queries.}
+\label{fig:breakeven}
+\end{figure}
+
+% =====================================================================
 \section{Bottleneck Analysis and Improvement}
 \label{sec:bottleneck}
-TODO: profile split GEMM vs.\ top-$k$; improvement 1: introselect vs.\ sort;
-improvement 2: IVF with $L=\sqrt{pn}$ (sublinear); improvement 3: IVF-PQ (memory);
-cost--quality trade-off (recall vs.\ latency).
 
+\subsection{Profiling}
+We timed the two steps of exact search separately: the GEMM that computes all scores
+and the row-wise top-$k$ selection (Table~\ref{tab:profile}, Fig.~\ref{fig:profile}).
+Both grow linearly in $n$ (slopes 1.00 and 0.98); the full sort grows with slope 1.13,
+consistent with $n\log n$. Yet selection takes 85\% of the time. (This was a separate run: 2.54~ms in total, against 2.84~ms for \texttt{brute\_numpy} in Table~\ref{tab:fulln}.) The GEMM runs on all
+cores and the chip's matrix units at about 1.6~TFLOP/s, i.e.\ about 1~ns per
+768-dimensional dot product, whereas \texttt{argpartition} is single-threaded,
+branch-heavy scalar code at about 5.5~ns per score. Per element, selection is
+therefore about 5$\times$ more expensive than computing the score, although it
+performs roughly three orders of magnitude fewer arithmetic operations; a cost
+model with uniform unit costs cannot capture this difference.
+
+\begin{table}[t]
+\centering
+\caption{Exact search at $n=394{,}116$: time per query by step.}
+\label{tab:profile}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Selection & GEMM (ms) & Select (ms) & Total (ms) & Select \\
+\midrule
+Full sort & 0.46 & 25.24 & 25.71 & 98\% \\
+\texttt{argpartition} & 0.37 & 2.16 & 2.54 & 85\% \\
+Parallel (ours) & 0.37 & 0.27 & 0.64 & 43\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_profile_abs}
+\caption{Brute-force time per query split into GEMM (\texttt{matmul}) and top-$k$
+selection (\texttt{topk}) for full sort, \texttt{argpartition} and our parallel selection.}
+\label{fig:profile}
+\end{figure}
+
+\subsection{Query block size}
+Queries are processed in blocks of $b$, each needing temporary memory for $b\times n$
+scores (Fig.~\ref{fig:block}). Small blocks make the GEMM inefficient (5.17~ms at
+$b=8$); the best block, $b=512$ (2.30~ms), is only 11\% faster than the default
+$b=1{,}024$, because selection stays near 2~ms for every $b$. At $b=4{,}096$ the search
+became about 18$\times$ slower than at $b=1{,}024$ (45.5~ms). The original code needs about 16 bytes per score: the
+scores (4), a negated copy (4) and the index array of \texttt{argpartition} (8), i.e.\
+$16\cdot4096\cdot394{,}116\approx26$~GB, more than the 16~GB of RAM, so the system
+swapped. The $\Theta(bn)$ space term of Section~\ref{sec:theory} directly limits speed.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_block}
+\caption{Effect of the query block size $b$ at $n=394{,}116$ (4{,}096 queries).
+Dotted: size of the score buffer $4bn$.}
+\label{fig:block}
+\end{figure}
+
+\subsection{Improvement: copy-free parallel selection}
+We change only the selection step. (i) Instead of negating the score matrix to select
+the smallest values, we select the $k$ largest directly (\texttt{argpartition} at
+position $n-k$), which removes one full copy. (ii) Rows are independent, so they are
+split over $P=10$ threads; NumPy releases Python's global interpreter lock inside
+\texttt{argpartition}, so the threads run in parallel. The results are identical
+(indices and scores verified).
+
+\paragraph*{Complexity} The work remains $\Theta(mn)$ (each score is inspected
+once), but the span becomes $\Theta(mn/P)$, an ideal speed-up of $P=10$; temporary
+memory drops from about $16bn$ to $12bn$ bytes.
+
+\paragraph*{Measured} Selection went from 2.16 to 0.27~ms (7.9$\times$; below 10$\times$
+because the cores are not identical and share memory bandwidth). The whole search went
+from 2.54 to 0.64~ms, a 4.0$\times$ speed-up. Amdahl's law with 85\% of the time sped up
+7.9$\times$ predicts $1/(0.15+0.85/7.9)=3.9\times$. The gap to FAISS Flat shrank from
+6.1$\times$ to 1.6$\times$ (0.64 vs.\ 0.41~ms), and at $k=10{,}000$ our search is faster
+than FAISS (0.22 vs.\ 0.33~ms), because selection costs $\Theta(n)$ for any $k$ while the
+heap costs $\Theta(n\log k)$. After the change the GEMM is again the larger part, as the
+theory expected.
+
+\subsection{Cost--quality trade-off}
+Our selection step is exact, so it loses no quality. The
+approximate methods, in contrast, trade recall for time (Fig.~\ref{fig:tradeoff},
+$n=100$k). IVF reaches recall@10 of 0.68, 0.94 and 0.998 with $p=1$, 8 and 64, at a
+cost nearly proportional to $p$; from $p\approx24$ on it is slower than exact search
+(0.09~ms). HNSW gives the best balance, from 0.96 at $\mathit{ef}_s=10$ to 0.9995 at
+$\mathit{ef}_s=128$. IVF-PQ levels off at a recall of about 0.69 however large $p$ is, because
+the quantization error rather than $p$ bounds its recall; it is worthwhile only when
+memory is the limiting resource. At full size the gains are larger: IVF is
+5.1$\times$ and HNSW 6.5$\times$ faster than exact search, at recall 0.976 and 0.999.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_tradeoff}
+\caption{Recall@10 vs.\ time per query ($n=100$k); labels give $p$ (IVF) or
+$\mathit{ef}_s$ (HNSW).}
+\label{fig:tradeoff}
+\end{figure}
+
+% =====================================================================
+\FloatBarrier
 \section{Conclusion}
-TODO: implications for the PhD (which index at which scale).
+\label{sec:conclusion}
+The derived complexities predicted how the cost of each method grows:
+linear for exact search, $\sqrt{n}$ for IVF (slope $0.504\pm0.008$) and nearly flat
+for HNSW; only the IVF time slope (0.58) and the HNSW build slope (1.27) were clearly higher than predicted. They did not predict what is slow on real hardware: memory access, multiple
+cores and matrix units change the cost of a single operation by 5--20$\times$, which
+moves the crossover and break-even points and made a ``lower-order'' selection step
+the bottleneck. Profiling and a parallel, copy-free selection gave a 4.0$\times$
+speed-up. For embedding-based retrieval at this scale and on comparable hardware,
+the results suggest exact search for small collections ($n<7$k), IVF up to about
+230k items, HNSW beyond that or when high recall is required, and IVF-PQ when memory
+is the limiting resource. These findings inform the design of the retrieval
+component in the author's doctoral research. Future work will extend the analysis
+to larger collections and to GPU execution.
+
+\section*{Acknowledgment}
+The author used Claude Opus 5.5 (Anthropic) as an AI assistant for brainstorming,
+for help with coding, and for drafting the text of this report. The author chose the topic, ran all experiments on his
+own computer, checked the results, and is responsible for all content.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}
+
 \end{document}

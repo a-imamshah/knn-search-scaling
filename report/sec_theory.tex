@@ -11,9 +11,7 @@ Let $\mathcal{X}=\{x_1,\dots,x_n\}\subset\mathbb{R}^d$ be a database of
 L2-normalised embeddings ($\|x_i\|_2=1$), in our case SigLIP~\cite{zhai2023siglip} ViT-B/16 image
 embeddings of the Amazon Berkeley Objects (ABO) catalogue~\cite{collins2022abo} ($d=768$).
 A query batch $Q=\{q_1,\dots,q_m\}\subset\mathbb{R}^d$ is given; we use
-held-out image embeddings (image-to-image search). Because SigLIP places
-text and images in one shared space, the same analysis applies unchanged to
-text-to-image queries: the cost depends only on $n$, $d$, $m$ and $k$. For each query $q$ and integer $k\le n$ the task is
+held-out image embeddings (image-to-image search). For each query $q$ and integer $k\le n$ the task is
 to return
 \begin{equation}
   \mathcal{N}_k(q)=\operatorname*{arg\,top\text{-}k}_{i\in\{1..n\}}\ \langle q,x_i\rangle .
@@ -31,9 +29,9 @@ unit-cost RAM; one \emph{distance computation} (DC) is one inner product,
 i.e.\ $2d$ FLOPs. Vectors are stored as \texttt{float32} (4~bytes per
 coordinate). Besides wall-clock time we measure the number of DCs per
 query, which is hardware-independent and can be compared with the
-derivations directly. Approximate methods are evaluated by
-recall@$k=|\hat{\mathcal{N}}_k\cap\mathcal{N}_k|/k$, used only in the
-cost--quality analysis.
+derivations directly. Approximate methods are evaluated by recall@$k$, the
+fraction of the true $k$ nearest neighbours that is returned; it is used only
+in the cost--quality analysis.
 
 \subsection{Exact search (brute force)}
 \begin{algorithm}[t]
@@ -75,9 +73,8 @@ to the query (Algorithm~\ref{alg:ivf}).
 
 \subsection{Hierarchical navigable small-world graph (HNSW)}
 HNSW~\cite{malkov2020hnsw} stores a proximity graph organised in layers.
-Node $i$ is assigned a maximum layer
-$\lambda_i=\lfloor-\ln(U)\,m_L\rfloor$, $U\sim\mathcal{U}(0,1)$,
-$m_L=1/\ln M$, so $\Pr[\lambda_i\ge l]=M^{-l}$. Each node keeps at most
+Each node is assigned a random maximum layer, reaching layer $l$ or higher
+with probability $M^{-l}$. Each node keeps at most
 $M$ neighbours per layer ($2M$ on layer~0). A query greedily descends the
 upper layers (beam width~1) and runs a best-first beam search of width
 $\mathit{ef}_s\ge k$ on layer~0. Insertion during build performs the same
@@ -87,11 +84,9 @@ neighbours.
 \subsection{Product quantisation (PQ)}
 PQ~\cite{jegou2011pq} splits each vector into $M_{pq}$ sub-vectors of
 dimension $d/M_{pq}$ and replaces each by the index of its nearest of
-$256$ sub-centroids (1~byte). An inner product is approximated by
-$\sum_{j=1}^{M_{pq}} \mathrm{LUT}_j[\text{code}_j]$, where the look-up
-tables $\mathrm{LUT}_j[c]=\langle q^{(j)},\mu^{(j)}_c\rangle$ are computed
-once per query. We use PQ inside IVF (IVF-PQ) as a memory-oriented
-improvement.
+$256$ sub-centroids (1~byte). Inner products are then approximated by
+summing entries of small look-up tables that are computed once per query.
+PQ is used inside IVF (IVF-PQ) as a memory-oriented variant.
 
 % =====================================================================
 \section{Theoretical Complexity Analysis}
@@ -210,10 +205,8 @@ pathological graph can force a full traversal. Under the assumptions
 of~\cite{malkov2020hnsw} (a bounded expected number of greedy hops per layer
 and data of low intrinsic dimension), the number of layers is
 $O(\log_M n)$ and the expected search cost is
-\begin{equation}
-  T_{\text{HNSW}}=O\!\big(d\,M\,(\log n+\mathit{ef}_s)\big),
-\end{equation}
-where each expanded node triggers up to $M$ ($2M$ on layer~0) DCs.
+$O(d\,M\,(\log n+\mathit{ef}_s))$, since each expanded node triggers up to $M$
+($2M$ on layer~0) DCs.
 Insertion runs the same search with $\mathit{ef}_c$, so
 $B_{\text{HNSW}}=O(n\,d\,M\,(\log n+\mathit{ef}_c))$.
 \emph{Space.} The expected number of links per node is
@@ -252,29 +245,6 @@ IVF-PQ & as IVF & $\Theta(256d{+}Ld{+}\tfrac{pn}{L}M_{pq})$ & $\Theta(nM_{pq})$ 
 \end{table}
 
 \subsection{Testable predictions}
-Table~\ref{tab:predictions} lists the growth exponents that the experiments
-in Section~\ref{sec:results} test. Each exponent is the slope of the
-corresponding log--log plot, with one parameter varied and all others fixed.
-\begin{table}[t]
-\centering
-\caption{Predicted empirical exponents (slope on log--log axes).}
-\label{tab:predictions}
-\small\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}llc@{}}
-\toprule
-Quantity & varied & predicted slope \\
-\midrule
-BF time / query & $n$ & 1 \\
-BF time / query & $d$ & 1 \\
-BF time / query & $k$ & $\approx0$ \\
-BF time / query & batch $b$ & $-1$ for $b<b^\star$, then 0 \\
-IVF DCs / query, $L{=}\sqrt{pn}$ & $n$ & 0.5 \\
-IVF DCs / query, $L$ fixed & $n$ & $\to1$ \\
-IVF DCs / query & $p$ & $\to1$ (affine) \\
-IVF build, $L{=}\sqrt{pn}$ & $n$ & $\approx1$ (asympt.\ 1.5) \\
-HNSW time / query & $n$ & $\approx0.1$ ($\log n$) \\
-HNSW build & $n$ & $\approx1.1$ \\
-Index size (all) & $n$ & 1 \\
-\bottomrule
-\end{tabular}
-\end{table}
+Predictions P1--P6 are tested in Section~\ref{sec:results}: each predicted
+exponent is compared with the slope of the corresponding log--log plot, with
+one parameter varied and all others fixed (Table~\ref{tab:slopes}).
